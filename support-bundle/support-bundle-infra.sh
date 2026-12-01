@@ -507,10 +507,17 @@ s/((^|[[:space:]])(-u|--user)([[:space:]]+|=)['"]?[^:[:space:]'"]+:)[^[:space:]'
 s/(authorization:[[:space:]]*(basic|bearer)[[:space:]]+)[A-Za-z0-9+\/=._~-]+/\1REDACTED/Ig
 EOF
 
+  # This script can run from a macOS workstation. BSD sed needs an explicit
+  # (empty) backup suffix after -i; GNU sed takes none.
+  local inplace=(-i)
+  if ! sed --version >/dev/null 2>&1; then
+    inplace=(-i '')
+  fi
+
   techo "Redacting registry credentials in collected files"
   if ! grep -rlI --null --exclude=console.log \
       -iE 'passw|auth|identity_?token|dockerc|://[^/[:space:]]+:[^/[:space:]]+@|(-u|--user)[[:space:]=]+[^[:space:]:]+:' "$root" 2>/dev/null \
-      | xargs -0 -r sed -E -i -f "$rules"; then
+      | xargs -0 -r sed -E "${inplace[@]}" -f "$rules"; then
     techo "WARNING: registry credential redaction reported errors; review the bundle before sharing it"
   fi
   rm -f "$rules"
