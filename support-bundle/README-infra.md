@@ -63,7 +63,9 @@ connection open. The `kubectl` calls go to the proxy over loopback with a tempor
 holds no credentials. The bundle contents are the same.
 
 * The proxy listens on `127.0.0.1` only, on a free port, and stops when the script ends, including
-  on Ctrl-C. It rejects `PUT`, `PATCH`, `DELETE` and `attach`.
+  on Ctrl-C. It rejects `PUT`, `PATCH`, `DELETE` and `attach`. It is not read-only:
+  `POST` (including `exec` and `kubectl auth can-i`, which the script needs) is allowed, and the
+  proxy acts with your credentials.
 * While the script runs, other users logged in to the same machine could reach the port. On a
   shared machine (a shared jump host, a multi-session VDI) use `-P`.
 * If the proxy cannot start, or stops during the run, the script connects directly and says so.

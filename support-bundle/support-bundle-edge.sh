@@ -512,7 +512,8 @@ function proxy-start() {
 
   PROXY_DIR=$(mktemp -d $MKTEMP_BASEDIR) || { PROXY_DIR=""; return 0; }
   # --port=0 picks a free port and prints it. --reject-paths keeps exec (the MongoDB collection
-  # needs it) but rejects attach; --reject-methods makes the loopback port read-only.
+  # needs it) but rejects attach; --reject-methods drops PUT/PATCH/DELETE. The port is NOT
+  # read-only: POST (exec, kubectl auth can-i) is still allowed, and it carries the caller's credentials.
   "$PROXY_BIN" proxy --address=127.0.0.1 --port=0 \
     --reject-paths='^/api/.*/pods/.*/attach' --reject-methods='PUT,PATCH,DELETE' \
     </dev/null >"$PROXY_DIR/proxy.log" 2>&1 &

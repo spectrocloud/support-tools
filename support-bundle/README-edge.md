@@ -70,7 +70,9 @@ server over a certificate. It matters when the collector is run from **outside**
 the cluster API, where the per-call connection setup adds up.
 
 * The proxy listens on `127.0.0.1` only, on a free port, and stops when the script ends, including
-  on Ctrl-C. It rejects `PUT`, `PATCH`, `DELETE` and `attach`.
+  on Ctrl-C. It rejects `PUT`, `PATCH`, `DELETE` and `attach`. It is not read-only:
+  `POST` (including `exec` and `kubectl auth can-i`, which the script needs) is allowed, and the
+  proxy acts with your credentials.
 * It starts only when the API server is reachable (after the reachability gate); if the API is
   unusable the script skips it along with the rest of cluster collection.
 * While the script runs, other users logged in to the same machine could reach the port. On a
