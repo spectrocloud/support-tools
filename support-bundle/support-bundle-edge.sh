@@ -409,11 +409,125 @@ function redact-credentials() {
   rm -f "$rules"
 }
 
+# Decode base64 from stdin. GNU and BSD base64 disagree on the decode flag.
+function b64-decode() {
+  if printf 'QQ==' | base64 --decode >/dev/null 2>&1; then
+    base64 --decode
+  else
+    base64 -D
+  fi
+}
+
+function b64-encode() {
+  base64 | tr -d '\n'
+}
+
+# Decode a Helm release secret value (kubernetes base64, optional inner Helm
+# base64, optional gzip), redact credential fields in the release JSON and
+# rendered manifest, then re-encode with the same layers. Prints REDACTED when
+# the value cannot be decoded or redacted, so the original payload is never
+# left in the bundle.
+function redact-helm-release-value() {
+  local value="$1" rules="$2"
+  local tmpd d1 d2 payload was_gzip=0 layers=1 encoded
+  tmpd=$(mktemp -d) || { printf 'REDACTED\n'; return 0; }
+  d1="$tmpd/d1"
+  d2="$tmpd/d2"
+
+  if ! printf '%s' "$value" | b64-decode > "$d1" 2>/dev/null || [ ! -s "$d1" ]; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if gzip -t "$d1" 2>/dev/null || grep -q '^[[:space:]]*{' "$d1" 2>/dev/null; then
+    payload="$d1"
+  else
+    if ! b64-decode < "$d1" > "$d2" 2>/dev/null || [ ! -s "$d2" ]; then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+    layers=2
+    if gzip -t "$d2" 2>/dev/null || grep -q '^[[:space:]]*{' "$d2" 2>/dev/null; then
+      payload="$d2"
+    else
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  fi
+
+  if gzip -t "$payload" 2>/dev/null; then
+    was_gzip=1
+    if ! gzip -dc "$payload" > "$tmpd/json" 2>/dev/null; then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  elif ! cp "$payload" "$tmpd/json"; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! grep -q '^[[:space:]]*{' "$tmpd/json" 2>/dev/null; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! sed -E -f "$rules" "$tmpd/json" > "$tmpd/redacted" 2>/dev/null; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if [ "$was_gzip" -eq 1 ]; then
+    if ! gzip -c "$tmpd/redacted" > "$tmpd/payload" 2>/dev/null; then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  elif ! cp "$tmpd/redacted" "$tmpd/payload"; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! encoded=$(b64-encode < "$tmpd/payload"); then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if [ "$layers" -eq 2 ]; then
+    if ! encoded=$(printf '%s' "$encoded" | b64-encode); then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  fi
+  rm -rf "$tmpd"
+  printf '%s\n' "$encoded"
+}
+
+function redact-helm-release-secrets() {
+  local root="${1:-$TMPDIR}"
+  local secrets_dir="$root/k8s/cluster-resources/secrets"
+  local release_re="^([[:space:]]+release:[[:space:]]+[\"']?)([A-Za-z0-9+/=]+)([\"']?[[:space:]]*)$"
+  local rules file line prefix value suffix new_value tmp
+  [ -d "$secrets_dir" ] || return 0
+  rules=$(mktemp) || {
+    techo "WARNING: could not create redaction rules file; Helm release secrets were NOT redacted"
+    return 1
+  }
+  redaction-rules > "$rules"
+  techo "Redacting Helm release secret payloads"
+  for file in "$secrets_dir"/*.yaml; do
+    [ -f "$file" ] || continue
+    tmp=$(mktemp) || {
+      techo "WARNING: could not create temp file; skipped Helm secret file $(basename "$file")"
+      continue
+    }
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [[ "$line" =~ $release_re ]]; then
+        prefix="${BASH_REMATCH[1]}"
+        value="${BASH_REMATCH[2]}"
+        suffix="${BASH_REMATCH[3]}"
+        new_value=$(redact-helm-release-value "$value" "$rules")
+        line="${prefix}${new_value}${suffix}"
+      fi
+      printf '%s\n' "$line" >> "$tmp"
+    done < "$file"
+    if [ -s "$tmp" ] || [ ! -s "$file" ]; then
+      cat "$tmp" > "$file"
+    else
+      techo "WARNING: Helm release redaction produced empty output for $(basename "$file"); leaving unchanged"
+    fi
+    rm -f "$tmp"
+  done
+  rm -f "$rules"
+}
+
 function archive() {
   techo "Creating archive ${LOGNAME}.tar.gz"
   techo "Please upload the support bundle to the support ticket"
 
   redact-credentials "$TMPDIR"
+  redact-helm-release-secrets "$TMPDIR"
   
   # Restore original fds to close tee pipe and flush console.log
   exec 1>&3 2>&4
