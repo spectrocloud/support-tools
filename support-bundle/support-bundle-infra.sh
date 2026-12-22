@@ -764,9 +764,9 @@ function json-structure-valid() {
   awk '
     BEGIN { depth = 0; instring = 0; esc = 0; bad = 0 }
     {
-      line = $0
-      for (i = 1; i <= length(line); i++) {
-        c = substr(line, i, 1)
+      n = split($0, chars, "")
+      for (i = 1; i <= n; i++) {
+        c = chars[i]
         if (instring) {
           if (esc) { esc = 0; continue }
           if (c == "\\") { esc = 1; continue }
