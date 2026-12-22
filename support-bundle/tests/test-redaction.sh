@@ -103,11 +103,26 @@ password: "PW_ESC_PREFIX\"PW_ESC_SUFFIX"
 edgeHostToken: |
   YAML_BLOCK_SECRET
 EOF
+  cat > "$root/hyphen.txt" <<'EOF'
+api-key: API_KEY_HYPHEN_SECRET
+client-secret: CLIENT_SECRET_HYPHEN_SECRET
+private-key: PRIVATE_KEY_HYPHEN_SECRET
+tls-key: TLS_KEY_HYPHEN_SECRET
+api-key: |
+  HYPHEN_BLOCK_SECRET
+EOF
+  cat > "$root/docker.txt" <<'EOF'
+.dockerconfigjson: DOCKER_YAML_SECRET
+.dockerconfigjson="DOCKER_RULE3_SECRET"
+data .dockerconfigjson=DOCKER_RULE4_SECRET
+.dockerconfigjson: |
+  DOCKER_BLOCK_SECRET
+EOF
 
   local helm_root="$workdir/helmroot"
   local secrets_dir="$helm_root/k8s/cluster-resources/secrets"
   mkdir -p "$secrets_dir"
-  local release_json='{"name":"myrelease","info":{"status":"deployed"},"config":{"password":"CONFIG_PW\"LEAK_CFG_SUFFIX","edgeHostToken":"CONFIG_EDGE_SECRET","api_key":"API_CONFIG_SECRET"},"manifest":"---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: s\ndata:\n  other: keepme\n  password: |\n    MANIFEST_BLOCK_SECRET\n  other2: keepme2\n  PASSWORD=\"MANIFEST_KV_SECRET\"\n  DB_TOKEN=MANIFEST_TOKEN_SECRET\n  password: \"MANIFEST_ESC_QUOTED\\\"LEAK_MANIFEST_WM_SUFFIX\"\n  edgeHostToken: \"TOK_ESC\\\"LEAK_TOK_SUFFIX\"\n","version":1}'
+  local release_json='{"name":"myrelease","info":{"status":"deployed"},"config":{"password":"CONFIG_PW\"LEAK_CFG_SUFFIX","edgeHostToken":"CONFIG_EDGE_SECRET","api_key":"API_CONFIG_SECRET"},"manifest":"---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: s\ndata:\n  other: keepme\n  password: |\n    MANIFEST_BLOCK_SECRET\n  other2: keepme2\n  PASSWORD=\"MANIFEST_KV_SECRET\"\n  DB_TOKEN=MANIFEST_TOKEN_SECRET\n  password: \"MANIFEST_ESC_QUOTED\\\"LEAK_MANIFEST_WM_SUFFIX\"\n  edgeHostToken: \"TOK_ESC\\\"LEAK_TOK_SUFFIX\"\n  private-key: MANIFEST_HYPHEN_SECRET\n  .dockerconfigjson: MANIFEST_DOCKER_SECRET\n","version":1}'
   local case_a case_b case_c case_d
   case_a=$(printf '%s' "$release_json" | gzip -c | test_b64encode | test_b64encode)
   case_b=$(printf '%s' "$release_json" | gzip -c | test_b64encode)
@@ -244,7 +259,24 @@ EOF
     fi
   done
 
-  local helm_secrets="CONFIG_PW CONFIG_EDGE_SECRET API_CONFIG_SECRET MANIFEST_BLOCK_SECRET MANIFEST_KV_SECRET MANIFEST_TOKEN_SECRET MANIFEST_ESC_QUOTED TOK_ESC LEAK_CFG_SUFFIX LEAK_MANIFEST_WM_SUFFIX LEAK_TOK_SUFFIX"
+  local hyphen_file="$root/hyphen.txt"
+  local hyphen_secrets="API_KEY_HYPHEN_SECRET CLIENT_SECRET_HYPHEN_SECRET PRIVATE_KEY_HYPHEN_SECRET TLS_KEY_HYPHEN_SECRET HYPHEN_BLOCK_SECRET"
+  for secret in $hyphen_secrets; do
+    if grep -Fq -- "$secret" "$hyphen_file"; then
+      echo "FAIL [$suite_name]: hyphenated-key secret '$secret' still present"
+      failures=$((failures + 1))
+    fi
+  done
+  local docker_file="$root/docker.txt"
+  local docker_secrets="DOCKER_YAML_SECRET DOCKER_RULE3_SECRET DOCKER_RULE4_SECRET DOCKER_BLOCK_SECRET"
+  for secret in $docker_secrets; do
+    if grep -Fq -- "$secret" "$docker_file"; then
+      echo "FAIL [$suite_name]: dockerconfig secret '$secret' still present"
+      failures=$((failures + 1))
+    fi
+  done
+
+  local helm_secrets="CONFIG_PW CONFIG_EDGE_SECRET API_CONFIG_SECRET MANIFEST_BLOCK_SECRET MANIFEST_KV_SECRET MANIFEST_TOKEN_SECRET MANIFEST_ESC_QUOTED TOK_ESC LEAK_CFG_SUFFIX LEAK_MANIFEST_WM_SUFFIX LEAK_TOK_SUFFIX MANIFEST_HYPHEN_SECRET MANIFEST_DOCKER_SECRET"
   local helm_file
   for helm_file in "$secrets_dir"/*.yaml; do
     for secret in $helm_secrets; do

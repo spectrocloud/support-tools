@@ -625,11 +625,11 @@ function setup() {
 # holds this script's own output.
 function redaction-rules() {
   cat <<'EOF'
-s/(\\?"([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)\\?"[[:space:]]*:[[:space:]]*\\?")(\\.|[^"\\])+(\\?")/\1REDACTED\5/Ig
-s/^([[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]+)("([^"\\]|\\.)*"|'[^']+'|[^"'[:space:]|>].*)$/\1REDACTED/I
-s/^([[:space:]]*([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token)[[:space:]]*=[[:space:]]*)("([^"\\]|\\.)*"|'[^']+')/\1"REDACTED"/I
-s/(^|[^A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token)=)(\\"([^"\\]|\\.)*\\"|"([^"\\]|\\.)*"|'[^']*'|(\\[^n]|[^[:space:]"',;&\\])+)/\1\2REDACTED/Ig
-s/(\\n[[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token)[[:space:]]*:[[:space:]]*)("([^"\\]|\\.)*"|'[^']*'|(\\[^n]|[^"\\])+)/\1REDACTED/gI
+s/(\\?"([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)\\?"[[:space:]]*:[[:space:]]*\\?")(\\.|[^"\\])+(\\?")/\1REDACTED\5/Ig
+s/^([[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]+)("([^"\\]|\\.)*"|'[^']+'|[^"'[:space:]|>].*)$/\1REDACTED/I
+s/^([[:space:]]*([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*=[[:space:]]*)("([^"\\]|\\.)*"|'[^']+')/\1"REDACTED"/I
+s/(^|[^A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)=)(\\"([^"\\]|\\.)*\\"|"([^"\\]|\\.)*"|'[^']*'|(\\[^n]|[^[:space:]"',;&\\])+)/\1\2REDACTED/Ig
+s/(\\n[[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]*)("([^"\\]|\\.)*"|'[^']*'|(\\[^n]|[^"\\])+)/\1REDACTED/gI
 s#(://[^/[:space:]:@"'\\]+):[^/[:space:]@"'\\]+@#\1:REDACTED@#g
 s/((^|[[:space:]])(-u|--user)([[:space:]]+|=)['"]?[^:[:space:]'"]+:)(\\"|[^[:space:]'"\\])+/\1REDACTED/g
 s/(authorization:[[:space:]]*(basic|bearer)[[:space:]]+)[A-Za-z0-9+\/=._~-]+/\1REDACTED/Ig
@@ -639,7 +639,7 @@ EOF
 function redact-block-scalars() {
   local file="$1" tmp
   [ -f "$file" ] || return 0
-  if ! grep -qiE '^[[:space:]]*(-[[:space:]]+)?[A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key|auth|identity_token)[A-Za-z0-9_.-]*[[:space:]]*:([[:space:]]*$|[[:space:]]*[|>])' "$file" 2>/dev/null; then
+  if ! grep -qiE '^[[:space:]]*(-[[:space:]]+)?[A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[A-Za-z0-9_.-]*[[:space:]]*:([[:space:]]*$|[[:space:]]*[|>])' "$file" 2>/dev/null; then
     return 0
   fi
   tmp=$(mktemp) || return 1
@@ -650,7 +650,7 @@ function redact-block-scalars() {
     }
     function is_sensitive_key(k,   lower) {
       lower = tolower(k)
-      return lower ~ /(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key|auth|identity_token|dockerconfigjson|dockercfg)/
+      return lower ~ /(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|auth|identity_token|dockerconfigjson|dockercfg)/
     }
     function process(line,   idx, key, rest, indent, trimmed) {
       if (in_block) {
@@ -708,7 +708,7 @@ function redact-credentials() {
     return 1
   }
   grep -rlI --null --exclude=console.log \
-      -iE 'passw|auth|token|jwt|api_?key|client_?secret|private_?key|tls\.key|dockerc|://[^/[:space:]]+:[^/[:space:]]+@|(-u|--user)[[:space:]=]+[^[:space:]:]+:' "$root" > "$files" 2>/dev/null
+      -iE 'passw|auth|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|dockerconfigjson|dockercfg|dockerc|://[^/[:space:]]+:[^/[:space:]]+@|(-u|--user)[[:space:]=]+[^[:space:]:]+:' "$root" > "$files" 2>/dev/null
   local grep_status=$?
   if [ "$grep_status" -gt 1 ]; then
     rm -f "$rules" "$files"
@@ -803,7 +803,7 @@ function redact-escaped-block-scalars() {
     }
     function is_sensitive_key(k,   lower) {
       lower = tolower(k)
-      return lower ~ /(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key|auth|identity_token|dockerconfigjson|dockercfg)/
+      return lower ~ /(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|auth|identity_token|dockerconfigjson|dockercfg)/
     }
     function process_part(line,   idx, key, rest, indent, trimmed) {
       if (in_block) {
