@@ -134,7 +134,7 @@ certificate is copied raw; the bundle contains parsed text only.
 
 ## Important Notes
 
-* Secrets are not collected as part of the support bundle
+* Kubernetes Secrets are not collected wholesale; Helm release secrets are collected with their payloads decoded and credential values redacted
 * On Enterprise and PCG clusters, logs, resources and Helm release secrets are collected only
   from Spectro Cloud namespaces, not from customer namespaces. Use `-n` to add more namespaces.
 * The script automatically detects the Kubernetes distribution (kubeadm, k3s, or rke2)
@@ -185,7 +185,7 @@ The script collects various types of information:
 
 This document provides transparency about the output collected when running the support bundle script. The collection is designed to gather necessary troubleshooting information while respecting privacy and security concerns.
 
-Where possible, output from the collection is sanitized. Before the archive is created, registry credentials (passwords, `auth` / identity tokens, `.dockerconfigjson` values and `user:password@` in URLs) are replaced with `REDACTED` in every collected text file. However, we recommend you check the log collection and remove or edit any sensitive data before sharing.
+Where possible, output from the collection is sanitized. Before the archive is created, registry credentials (passwords, `auth` / identity tokens, `.dockerconfigjson` values and `user:password@` in URLs) and token/JWT/API-key/edge pairing fields (including `edgeHostToken`) are replaced with `REDACTED` in every collected text file. Helm release secret payloads (`data.release`) are decoded and their credential values are redacted before being re-encoded. However, we recommend you check the log collection and remove or edit any sensitive data before sharing.
 
 ### Node-level Collection
 
