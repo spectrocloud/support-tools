@@ -359,37 +359,52 @@ function defaults() {
   fi
 }
 
-# Mask registry credentials in every collected text file before archiving:
-# passwords, auth / identity tokens, .dockerconfigjson, https://user:pass@host,
-# curl -u user:pass and Authorization: Basic|Bearer headers.
-# Only values are replaced (keys stay), so the bundle still shows which registries
+# Mask credentials in every collected text file before archiving:
+# registry passwords, auth / identity tokens, .dockerconfigjson, token/JWT/
+# API-key/client-secret/private-key fields (including Palette edgeHostToken),
+# https://user:pass@host, curl -u user:pass and Authorization: Basic|Bearer
+# headers. The escaped-YAML rule also masks keys inside Helm release manifest
+# strings after decoding the release payload.
+# Only values are replaced (keys stay), so the bundle still shows which settings
 # have credentials configured. Covers YAML (stylus /oem registry blocks, pack
 # values in CRs), TOML (containerd registry auth), JSON (incl. escaped
 # annotations) and KEY=value. Uses grep + sed only, so it also runs on hosts
 # without python. console.log is skipped: tee is still writing it and it only
 # holds this script's own output.
-function redact-registry-credentials() {
-  local root="${1:-$TMPDIR}"
-  local rules
-  rules=$(mktemp) || {
-    techo "WARNING: could not create redaction rules file; registry credentials were NOT redacted"
-    return 1
-  }
-  cat > "$rules" <<'EOF'
-s/(\\?"([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token|\.?dockerconfigjson|\.?dockercfg)\\?"[[:space:]]*:[[:space:]]*\\?")([^"\\]|\\[^"])+(\\?")/\1REDACTED\5/Ig
-s/^([[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]+)("[^"]+"|'[^']+'|[^"'[:space:]|>].*)$/\1REDACTED/I
-s/^([[:space:]]*([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token)[[:space:]]*=[[:space:]]*)("[^"]+"|'[^']+')/\1"REDACTED"/I
-s/(^|[^A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token)=)("[^"]+"|'[^']+'|[^[:space:]"',;&]+)/\1\2REDACTED/Ig
+function redaction-rules() {
+  cat <<'EOF'
+s/(\\?"([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)\\?"[[:space:]]*:[[:space:]]*\\?")([^"\\]|\\[^"])+(\\?")/\1REDACTED\5/Ig
+s/^([[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]+)("[^"]+"|'[^']+'|[^"'[:space:]|>].*)$/\1REDACTED/I
+s/^([[:space:]]*([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token)[[:space:]]*=[[:space:]]*)("[^"]+"|'[^']+')/\1"REDACTED"/I
+s/(^|[^A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token)=)("[^"]+"|'[^']+'|[^[:space:]"',;&]+)/\1\2REDACTED/Ig
+s/(\\n[[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|apikey|api_key|clientsecret|client_secret|privatekey|private_key|tls\.key)[A-Za-z0-9_.-]*|auth|identity_token)[[:space:]]*:[[:space:]]*)("([^"\\]|\\.)*"|'[^']*'|(\\[^n]|[^"\\])+)/\1REDACTED/gI
 s#(://[^/[:space:]:@"'\\]+):[^/[:space:]@"'\\]+@#\1:REDACTED@#g
 s/((^|[[:space:]])(-u|--user)([[:space:]]+|=)['"]?[^:[:space:]'"]+:)[^[:space:]'"]+/\1REDACTED/g
 s/(authorization:[[:space:]]*(basic|bearer)[[:space:]]+)[A-Za-z0-9+\/=._~-]+/\1REDACTED/Ig
 EOF
+}
 
-  techo "Redacting registry credentials in collected files"
+function redact-credentials() {
+  local root="${1:-$TMPDIR}"
+  local rules
+  rules=$(mktemp) || {
+    techo "WARNING: could not create redaction rules file; credentials were NOT redacted"
+    return 1
+  }
+  redaction-rules > "$rules"
+
+  # This script can run from a macOS workstation. BSD sed needs an explicit
+  # (empty) backup suffix after -i; GNU sed takes none.
+  local inplace=(-i)
+  if ! sed --version >/dev/null 2>&1; then
+    inplace=(-i '')
+  fi
+
+  techo "Redacting credentials in collected files"
   if ! grep -rlI --null --exclude=console.log \
-      -iE 'passw|auth|identity_?token|dockerc|://[^/[:space:]]+:[^/[:space:]]+@|(-u|--user)[[:space:]=]+[^[:space:]:]+:' "$root" 2>/dev/null \
-      | xargs -0 -r sed -E -i -f "$rules"; then
-    techo "WARNING: registry credential redaction reported errors; review the bundle before sharing it"
+      -iE 'passw|auth|token|jwt|api_?key|client_?secret|private_?key|tls\.key|dockerc|://[^/[:space:]]+:[^/[:space:]]+@|(-u|--user)[[:space:]=]+[^[:space:]:]+:' "$root" 2>/dev/null \
+      | xargs -0 -r sed -E "${inplace[@]}" -f "$rules"; then
+    techo "WARNING: credential redaction reported errors; review the bundle before sharing it"
   fi
   rm -f "$rules"
 }
@@ -398,7 +413,7 @@ function archive() {
   techo "Creating archive ${LOGNAME}.tar.gz"
   techo "Please upload the support bundle to the support ticket"
 
-  redact-registry-credentials "$TMPDIR"
+  redact-credentials "$TMPDIR"
   
   # Restore original fds to close tee pipe and flush console.log
   exec 1>&3 2>&4
