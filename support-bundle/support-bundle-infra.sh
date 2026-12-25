@@ -611,31 +611,110 @@ function setup() {
   techo "Support Bundle Version: $SB_VERSION" > "$TMPDIR/.support-bundle"
 }
 
-# Mask registry credentials in every collected text file before archiving:
-# passwords, auth / identity tokens, .dockerconfigjson, https://user:pass@host,
-# curl -u user:pass and Authorization: Basic|Bearer headers.
-# Only values are replaced (keys stay), so the bundle still shows which registries
+# Mask credentials in every collected text file before archiving:
+# registry passwords, auth / identity tokens, .dockerconfigjson, token/JWT/
+# API-key/client-secret/private-key fields (including Palette edgeHostToken),
+# https://user:pass@host, curl -u user:pass and Authorization: Basic|Bearer
+# headers. The escaped-YAML rule also masks keys inside Helm release manifest
+# strings after decoding the release payload.
+# Only values are replaced (keys stay), so the bundle still shows which settings
 # have credentials configured. Covers YAML (stylus /oem registry blocks, pack
 # values in CRs), TOML (containerd registry auth), JSON (incl. escaped
 # annotations) and KEY=value. Uses grep + sed only, so it also runs on hosts
 # without python. console.log is skipped: tee is still writing it and it only
 # holds this script's own output.
-function redact-registry-credentials() {
-  local root="${1:-$TMPDIR}"
-  local rules
-  rules=$(mktemp) || {
-    techo "WARNING: could not create redaction rules file; registry credentials were NOT redacted"
-    return 1
-  }
-  cat > "$rules" <<'EOF'
-s/(\\?"([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token|\.?dockerconfigjson|\.?dockercfg)\\?"[[:space:]]*:[[:space:]]*\\?")([^"\\]|\\[^"])+(\\?")/\1REDACTED\5/Ig
-s/^([[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]+)("[^"]+"|'[^']+'|[^"'[:space:]|>].*)$/\1REDACTED/I
-s/^([[:space:]]*([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token)[[:space:]]*=[[:space:]]*)("[^"]+"|'[^']+')/\1"REDACTED"/I
-s/(^|[^A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(password|passwd)[A-Za-z0-9_.-]*|auth|identitytoken|identity_token)=)("[^"]+"|'[^']+'|[^[:space:]"',;&]+)/\1\2REDACTED/Ig
+function redaction-rules() {
+  cat <<'EOF'
+s/(\\?"([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)\\?"[[:space:]]*:[[:space:]]*\\?")(\\.|[^"\\])+(\\?")/\1REDACTED\5/Ig
+s/^([[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]+)("([^"\\]|\\.)*"|'[^']+'|[^"'[:space:]|>].*)$/\1REDACTED/I
+s/^([[:space:]]*([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*=[[:space:]]*)("([^"\\]|\\.)*"|'[^']+')/\1"REDACTED"/I
+s/(^|[^A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)=)(\\"([^"\\]|\\.)*\\"|"([^"\\]|\\.)*"|'[^']*'|(\\[^n]|[^[:space:]"',;&\\])+)/\1\2REDACTED/Ig
+s/(\\n[[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key)[A-Za-z0-9_.-]*|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[[:space:]]*:[[:space:]]*)("([^"\\]|\\.)*"|'[^']*'|(\\[^n]|[^"\\])+)/\1REDACTED/gI
 s#(://[^/[:space:]:@"'\\]+):[^/[:space:]@"'\\]+@#\1:REDACTED@#g
-s/((^|[[:space:]])(-u|--user)([[:space:]]+|=)['"]?[^:[:space:]'"]+:)[^[:space:]'"]+/\1REDACTED/g
+s/((^|[[:space:]])(-u|--user)([[:space:]]+|=)['"]?[^:[:space:]'"]+:)(\\"|[^[:space:]'"\\])+/\1REDACTED/g
 s/(authorization:[[:space:]]*(basic|bearer)[[:space:]]+)[A-Za-z0-9+\/=._~-]+/\1REDACTED/Ig
 EOF
+}
+
+function redact-block-scalars() {
+  local file="$1" tmp
+  [ -f "$file" ] || return 0
+  if ! grep -qiE '^[[:space:]]*(-[[:space:]]+)?[A-Za-z0-9_.-]*(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|auth|identity_token|\.?dockerconfigjson|\.?dockercfg)[A-Za-z0-9_.-]*[[:space:]]*:([[:space:]]*$|[[:space:]]*[|>])' "$file" 2>/dev/null; then
+    return 0
+  fi
+  tmp=$(mktemp) || return 1
+  if ! awk '
+    function indent_of(s) {
+      if (match(s, /^[[:space:]]*/)) return RLENGTH
+      return 0
+    }
+    function is_sensitive_key(k,   lower) {
+      lower = tolower(k)
+      return lower ~ /(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|auth|identity_token|dockerconfigjson|dockercfg)/
+    }
+    function process(line,   idx, key, rest, indent, trimmed) {
+      if (in_block) {
+        if (line ~ /^[[:space:]]*$/) return line
+        indent = indent_of(line)
+        if (indent > block_indent) return substr(line, 1, indent) "# REDACTED"
+        in_block = 0
+      }
+      idx = index(line, ":")
+      if (idx > 0) {
+        key = substr(line, 1, idx - 1)
+        rest = substr(line, idx + 1)
+        sub(/^[[:space:]]*(-[[:space:]]+)?/, "", key)
+        sub(/[[:space:]]+$/, "", key)
+        trimmed = rest
+        sub(/^[[:space:]]+/, "", trimmed)
+        sub(/[[:space:]]+$/, "", trimmed)
+        if (key !~ /[[:space:]]/ && is_sensitive_key(key) && (trimmed == "" || trimmed ~ /^[|>][-+0-9]*([[:space:]]+#.*)?$/)) {
+          in_block = 1
+          block_indent = indent_of(line)
+          return substr(line, 1, idx) " REDACTED"
+        }
+      }
+      return line
+    }
+    BEGIN { in_block = 0; block_indent = 0 }
+    { print process($0) }
+  ' "$file" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! cat "$tmp" > "$file"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  rm -f "$tmp"
+  return 0
+}
+
+function redact-credentials() {
+  local root="${1:-$TMPDIR}"
+  local rules files file
+  rules=$(mktemp) || {
+    techo "ERROR: could not create redaction rules file; credentials were NOT redacted"
+    return 1
+  }
+  if ! redaction-rules > "$rules" || [ ! -s "$rules" ]; then
+    rm -f "$rules"
+    techo "ERROR: could not generate redaction rules; credentials were NOT redacted"
+    return 1
+  fi
+  files=$(mktemp) || {
+    rm -f "$rules"
+    techo "ERROR: could not create redaction file list; credentials were NOT redacted"
+    return 1
+  }
+  grep -rlI --null --exclude=console.log \
+      -iE 'passw|auth|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|dockerconfigjson|dockercfg|dockerc|://[^/[:space:]]+:[^/[:space:]]+@|(-u|--user)[[:space:]=]+[^[:space:]:]+:' "$root" > "$files" 2>/dev/null
+  local grep_status=$?
+  if [ "$grep_status" -gt 1 ]; then
+    rm -f "$rules" "$files"
+    techo "ERROR: credential redaction file scan failed"
+    return 1
+  fi
 
   # This script can run from a macOS workstation. BSD sed needs an explicit
   # (empty) backup suffix after -i; GNU sed takes none.
@@ -644,20 +723,302 @@ EOF
     inplace=(-i '')
   fi
 
-  techo "Redacting registry credentials in collected files"
-  if ! grep -rlI --null --exclude=console.log \
-      -iE 'passw|auth|identity_?token|dockerc|://[^/[:space:]]+:[^/[:space:]]+@|(-u|--user)[[:space:]=]+[^[:space:]:]+:' "$root" 2>/dev/null \
-      | xargs -0 -r sed -E "${inplace[@]}" -f "$rules"; then
-    techo "WARNING: registry credential redaction reported errors; review the bundle before sharing it"
+  techo "Redacting credentials in collected files"
+  if ! xargs -0 -r sed -E "${inplace[@]}" -f "$rules" < "$files"; then
+    rm -f "$rules" "$files"
+    techo "ERROR: credential redaction reported errors"
+    return 1
   fi
+  while IFS= read -r -d '' file; do
+    if ! redact-block-scalars "$file"; then
+      rm -f "$rules" "$files"
+      techo "ERROR: credential block-scalar redaction failed for $(basename "$file")"
+      return 1
+    fi
+  done < "$files"
+  rm -f "$rules" "$files"
+  return 0
+}
+
+# Decode base64 from stdin. GNU and BSD base64 disagree on the decode flag.
+function b64-decode() {
+  if printf 'QQ==' | base64 --decode >/dev/null 2>&1; then
+    base64 --decode
+  else
+    base64 -D
+  fi
+}
+
+function b64-encode() {
+  local out
+  if ! out=$(base64); then return 1; fi
+  printf '%s' "$out" | tr -d '\n'
+}
+
+function is-gzip-file() {
+  [ "$(head -c 2 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \t\n')" = "1f8b" ]
+}
+
+function json-structure-valid() {
+  local file="$1"
+  awk '
+    BEGIN { depth = 0; instring = 0; esc = 0; bad = 0 }
+    {
+      n = split($0, chars, "")
+      for (i = 1; i <= n; i++) {
+        c = chars[i]
+        if (instring) {
+          if (esc) { esc = 0; continue }
+          if (c == "\\") { esc = 1; continue }
+          if (c == "\"") { instring = 0; continue }
+          if (c ~ /[\t\r\n]/) bad = 1
+          continue
+        }
+        if (c == "\"") { instring = 1; continue }
+        if (c == "{" || c == "[") { depth++; continue }
+        if (c == "}" || c == "]") {
+          depth--
+          if (depth < 0) bad = 1
+          continue
+        }
+        if (c ~ /[[:space:]:,]/) continue
+        if (c ~ /[-+0-9.eEtruefalsn]/) continue
+        bad = 1
+      }
+    }
+    END {
+      if (instring || esc || depth != 0 || bad) exit 1
+    }
+  ' "$file" 2>/dev/null
+}
+
+# Redact block-scalar bodies inside the JSON-escaped manifest string of a
+# Helm release payload. Works on literal "\n" line separators so the JSON
+# string stays valid and sibling manifest lines are preserved.
+function redact-escaped-block-scalars() {
+  awk '
+    function indent_of(s) {
+      if (match(s, /^[[:space:]]*/)) return RLENGTH
+      return 0
+    }
+    function is_sensitive_key(k,   lower) {
+      lower = tolower(k)
+      return lower ~ /(password|passwd|token|jwt|api[-_]?key|client[-_]?secret|private[-_]?key|tls[-_.]key|auth|identity_token|dockerconfigjson|dockercfg)/
+    }
+    function process_part(line,   idx, key, rest, indent, trimmed) {
+      if (in_block) {
+        if (line ~ /^[[:space:]]*$/) return line
+        indent = indent_of(line)
+        if (indent > block_indent) return substr(line, 1, indent) "# REDACTED"
+        in_block = 0
+      }
+      idx = index(line, ":")
+      if (idx > 0) {
+        key = substr(line, 1, idx - 1)
+        rest = substr(line, idx + 1)
+        sub(/^[[:space:]]*(-[[:space:]]+)?/, "", key)
+        sub(/[[:space:]]+$/, "", key)
+        trimmed = rest
+        sub(/^[[:space:]]+/, "", trimmed)
+        sub(/[[:space:]]+$/, "", trimmed)
+        if (key !~ /[[:space:]]/ && is_sensitive_key(key) && (trimmed == "" || trimmed ~ /^[|>][-+0-9]*([[:space:]]+#.*)?$/)) {
+          in_block = 1
+          block_indent = indent_of(line)
+          return substr(line, 1, idx) " REDACTED"
+        }
+      }
+      return line
+    }
+    BEGIN { in_block = 0; block_indent = 0 }
+    {
+      n = split($0, parts, /\\n/)
+      out = ""
+      for (i = 1; i <= n; i++) {
+        if (i > 1) out = out "\\n"
+        out = out process_part(parts[i])
+      }
+      print out
+    }
+  '
+}
+
+# Decode a Helm release secret value (kubernetes base64, optional inner Helm
+# base64, optional gzip), redact credential fields in the release JSON and
+# rendered manifest, then re-encode with the same layers. Prints REDACTED when
+# the value cannot be decoded or redacted, so the original payload is never
+# left in the bundle.
+function redact-helm-release-value() {
+  local value="$1" rules="$2"
+  local tmpd d1 d2 payload was_gzip=0 layers=1 encoded size gz_status
+  local max_value_chars=4194304 max_bytes=33554432
+  if [ "${#value}" -gt "$max_value_chars" ]; then
+    printf 'REDACTED\n'; return 0
+  fi
+  tmpd=$(mktemp -d) || { printf 'REDACTED\n'; return 0; }
+  d1="$tmpd/d1"
+  d2="$tmpd/d2"
+
+  if ! printf '%s' "$value" | b64-decode > "$d1" 2>/dev/null || [ ! -s "$d1" ]; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if is-gzip-file "$d1" || grep -q '^[[:space:]]*{' "$d1" 2>/dev/null; then
+    payload="$d1"
+  else
+    if ! b64-decode < "$d1" > "$d2" 2>/dev/null || [ ! -s "$d2" ]; then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+    layers=2
+    if is-gzip-file "$d2" || grep -q '^[[:space:]]*{' "$d2" 2>/dev/null; then
+      payload="$d2"
+    else
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  fi
+
+  if is-gzip-file "$payload"; then
+    was_gzip=1
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 30 gzip -dc "$payload" 2>/dev/null | head -c $((max_bytes + 1)) > "$tmpd/json"
+    else
+      gzip -dc "$payload" 2>/dev/null | head -c $((max_bytes + 1)) > "$tmpd/json"
+    fi
+    gz_status=${PIPESTATUS[0]}
+    size=$(wc -c < "$tmpd/json" 2>/dev/null | tr -d ' ')
+    if [ "$gz_status" -ne 0 ] || [ -z "$size" ] || [ "$size" -eq 0 ] || [ "$size" -gt "$max_bytes" ]; then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  elif ! cp "$payload" "$tmpd/json"; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! grep -q '^[[:space:]]*{' "$tmpd/json" 2>/dev/null; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! redact-escaped-block-scalars < "$tmpd/json" > "$tmpd/preblock"; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! sed -E -f "$rules" "$tmpd/preblock" > "$tmpd/redacted" 2>/dev/null; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! json-structure-valid "$tmpd/redacted"; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if [ "$was_gzip" -eq 1 ]; then
+    if ! gzip -c "$tmpd/redacted" > "$tmpd/payload" 2>/dev/null; then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  elif ! cp "$tmpd/redacted" "$tmpd/payload"; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if ! encoded=$(b64-encode < "$tmpd/payload") || [ -z "$encoded" ]; then
+    rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+  fi
+  if [ "$layers" -eq 2 ]; then
+    if ! encoded=$(printf '%s' "$encoded" | b64-encode) || [ -z "$encoded" ]; then
+      rm -rf "$tmpd"; printf 'REDACTED\n'; return 0
+    fi
+  fi
+  rm -rf "$tmpd"
+  printf '%s\n' "$encoded"
+}
+
+function redact-helm-release-secrets() {
+  local root="${1:-$TMPDIR}"
+  local secrets_dir="$root/k8s/cluster-resources/secrets"
+  local release_scalar_re="^[\"']?([A-Za-z0-9+/=]+)[\"']?$"
+  local rules file line tmp data_indent skip_indent indent indent_text rest trimmed value new_value write_failed
+  [ -d "$secrets_dir" ] || return 0
+  rules=$(mktemp) || {
+    techo "ERROR: could not create redaction rules file; refusing to archive Helm release secrets"
+    return 1
+  }
+  if ! redaction-rules > "$rules" || [ ! -s "$rules" ]; then
+    rm -f "$rules"
+    techo "ERROR: could not generate redaction rules; refusing to archive Helm release secrets"
+    return 1
+  fi
+  techo "Redacting Helm release secret payloads"
+  for file in "$secrets_dir"/*.yaml; do
+    [ -f "$file" ] || continue
+    tmp=$(mktemp) || {
+      rm -f "$rules"
+      techo "ERROR: could not create temp file for Helm secret redaction"
+      return 1
+    }
+    data_indent=-1
+    skip_indent=-1
+    write_failed=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [ "$skip_indent" -ge 0 ]; then
+        if [[ "$line" =~ ^[[:space:]]*$ ]]; then
+          printf '\n' >> "$tmp" || { write_failed=1; break; }
+          continue
+        fi
+        if [[ "$line" =~ ^([[:space:]]*) ]]; then
+          indent_text="${BASH_REMATCH[1]}"
+        else
+          indent_text=""
+        fi
+        indent=${#indent_text}
+        if [ "$indent" -gt "$skip_indent" ]; then
+          printf '%s# REDACTED\n' "$indent_text" >> "$tmp" || { write_failed=1; break; }
+          continue
+        fi
+        skip_indent=-1
+      fi
+      if [ "$data_indent" -ge 0 ] && [[ ! "$line" =~ ^[[:space:]]*$ ]]; then
+        if [[ "$line" =~ ^([[:space:]]*) ]]; then indent_text="${BASH_REMATCH[1]}"; else indent_text=""; fi
+        if [ "${#indent_text}" -le "$data_indent" ]; then
+          data_indent=-1
+        fi
+      fi
+      if [[ "$line" =~ ^([[:space:]]*)data:[[:space:]]*$ ]]; then
+        data_indent=${#BASH_REMATCH[1]}
+        printf '%s\n' "$line" >> "$tmp" || { write_failed=1; break; }
+        continue
+      fi
+      if [[ "$line" =~ ^([[:space:]]*)release:[[:space:]]*(.*)$ ]]; then
+        indent_text="${BASH_REMATCH[1]}"
+        indent=${#indent_text}
+        rest="${BASH_REMATCH[2]}"
+        rest="${rest%"${rest##*[![:space:]]}"}"
+        if [ "$indent" -eq 0 ] || { [ "$data_indent" -ge 0 ] && [ "$indent" -gt "$data_indent" ]; }; then
+          if [[ "$rest" =~ $release_scalar_re ]]; then
+            value="${BASH_REMATCH[1]}"
+            new_value=$(redact-helm-release-value "$value" "$rules")
+            if [ -z "$new_value" ]; then new_value="REDACTED"; fi
+            line="${indent_text}release: ${new_value}"
+          else
+            trimmed="${rest}"
+            line="${indent_text}release: REDACTED"
+            if [[ "$trimmed" == "" || "$trimmed" =~ ^[\|\>][-+0-9]*([[:space:]]+#.*)?$ ]]; then
+              skip_indent=$indent
+            fi
+          fi
+        fi
+      fi
+      printf '%s\n' "$line" >> "$tmp" || { write_failed=1; break; }
+    done < "$file"
+    if [ "$write_failed" -eq 1 ] || ! cat "$tmp" > "$file"; then
+      : > "$file" 2>/dev/null || true
+      rm -f "$tmp" "$rules"
+      techo "ERROR: Helm release redaction failed for $(basename "$file")"
+      return 1
+    fi
+    rm -f "$tmp"
+  done
   rm -f "$rules"
+  return 0
 }
 
 function archive() {
   techo "Creating archive ${LOGNAME}.tar.gz"
   techo "Please upload the support bundle to the support ticket"
 
-  redact-registry-credentials "$TMPDIR"
+  if ! redact-credentials "$TMPDIR" || ! redact-helm-release-secrets "$TMPDIR"; then
+    techo "ERROR: credential redaction failed; not creating the support bundle archive"
+    exec 1>&3 2>&4
+    return 1
+  fi
   
   # Restore original fds to close tee pipe and flush console.log
   exec 1>&3 2>&4
@@ -744,5 +1105,8 @@ validate-namespace-coverage
 k8s-resources
 mongo-status
 proxy-stop
-archive
+if ! archive; then
+  cleanup
+  exit 1
+fi
 cleanup
