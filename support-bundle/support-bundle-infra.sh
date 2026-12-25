@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-SB_VERSION=20251117+16d5f3c
+SB_VERSION=20261225+8777798
 
 # set -e
 # set -x
