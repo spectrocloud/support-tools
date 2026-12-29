@@ -207,6 +207,7 @@ run_case() {
   local rc
   rc=$(cat "$work/run.rc" 2>/dev/null || echo 99)
   local injected="$work/injected"
+  local injected_bt="$work/injected_bt"
   local tls_injected="$work/tls_injected"
   local cmd_injected="$work/cmd_injected"
 
@@ -228,6 +229,7 @@ run_case() {
 
   [ "$rc" -eq 0 ] || fail "mongo-status exit $rc: $(cat "$work/run.out")"
   [ ! -e "$injected" ] || fail "standard password was shell-interpreted"
+  [ ! -e "$injected_bt" ] || fail "standard password backticks were shell-interpreted"
   [ ! -e "$tls_injected" ] || fail "TLS password was shell-interpreted"
   for f in rs-status.json rs-conf.json replication-info.txt db-collection-sizes.txt disk-usage.txt; do
     assert_file_exists "$work/tmp/mongo/$f"
@@ -235,6 +237,7 @@ run_case() {
 
   if [ "$tls" = "1" ]; then
     assert_not_grep "$work/kubectl-args.log" "$password"
+    assert_file_absent "$work/kubectl-stdin.log"
     if [ -e "$work/secret-calls.log" ]; then
       fail "TLS mode should not fetch spectromongosecret"
     fi
@@ -247,7 +250,7 @@ run_case() {
   else
     assert_not_grep "$work/kubectl-args.log" "$password"
     assert_not_grep "$work/kubectl-args.log" "bash -c"
-    assert_grep "$work/kubectl-stdin.log" "$password"
+    assert_grep_exact "$work/kubectl-stdin.log" "$password"
     assert_grep_exact "$work/mongo-args.log" "ARG:$password"
     assert_grep_exact "$work/mongo-args.log" "ARG:--authenticationDatabase"
     assert_grep_exact "$work/mongo-args.log" "ARG:admin"
@@ -266,6 +269,12 @@ run_suite() {
   # Standard EC password with shell metacharacters, plus replica-set fallback.
   if ! ( run_case "$script" standard 0 "T3STPASS'; touch PLACEHOLDER/injected #" 1 ); then
     echo "FAIL [$suite]: standard password/injection case"
+    failures=$((failures + 1))
+  fi
+
+  # Command substitution/backticks/quotes in password must stay argv data only.
+  if ! ( run_case "$script" standard_subshell 0 "T3STPASS\$(touch PLACEHOLDER/injected)\`touch PLACEHOLDER/injected_bt\`\"'\\\\ #" 1 ); then
+    echo "FAIL [$suite]: password command-substitution case"
     failures=$((failures + 1))
   fi
 
