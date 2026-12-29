@@ -128,9 +128,11 @@ function spectro-k8s-defaults() {
 }
 
 # Run a JavaScript expression with mongosh/mongo inside the mongo pod without
-# placing the MongoDB password or untrusted values on any command line, and
-# without interpolating them into a remote shell command. Standard EC server
-# credentials arrive on stdin; TLS EC credentials come from the pod environment.
+# placing the MongoDB password or untrusted values on the kubectl/operator
+# command line, and without interpolating them into a remote shell command.
+# Standard EC server credentials arrive on stdin; TLS EC credentials come from
+# the pod environment. The password is still passed to mongosh via --password
+# inside the pod (pod-internal process argv).
 function mongo-eval() {
   local pod="$1" js="$2"
   local wrapper='
