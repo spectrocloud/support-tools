@@ -272,6 +272,12 @@ run_suite() {
     failures=$((failures + 1))
   fi
 
+  # PS-4047 POC pattern: unquoted shell command separator in password.
+  if ! ( run_case "$script" raw_semicolon 0 "T3STPASS; touch PLACEHOLDER/injected #" 1 ); then
+    echo "FAIL [$suite]: password semicolon-injection case"
+    failures=$((failures + 1))
+  fi
+
   # Command substitution/backticks/quotes in password must stay argv data only.
   if ! ( run_case "$script" standard_subshell 0 "T3STPASS\$(touch PLACEHOLDER/injected)\`touch PLACEHOLDER/injected_bt\`\"'\\\\ #" 1 ); then
     echo "FAIL [$suite]: password command-substitution case"
