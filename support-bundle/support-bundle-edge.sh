@@ -1425,15 +1425,53 @@ function spectro-k8s-defaults() {
 	fi
 }
 
+# Run a JavaScript expression with mongosh/mongo inside the mongo pod without
+# placing the MongoDB password or untrusted values on the kubectl/operator
+# command line, and without interpolating them into a remote shell command.
+# Standard EC server credentials arrive on stdin; TLS EC credentials come from
+# the pod environment. The password is still passed to mongosh via --password
+# inside the pod (pod-internal process argv).
+function mongo-eval() {
+  local pod="$1" js="$2"
+  local wrapper='
+cmd="$1"; js="$2"; mode="$3"
+if [ "$mode" = "env" ]; then
+  user="${MONGODB_INITDB_ROOT_USERNAME:-}"
+  pass="${MONGODB_INITDB_ROOT_PASSWORD:-}"
+  if [ -z "$user" ] || [ -z "$pass" ]; then
+    echo "MongoDB credentials are not available in the pod environment" >&2
+    exit 1
+  fi
+  exec "$cmd" --username "$user" --password "$pass" --host "$HOSTNAME" \
+    --tls --tlsCAFile /var/mongodb/tls/ca.crt \
+    --tlsCertificateKeyFile /var/mongodb/tls/tls-combined.pem \
+    --tlsAllowInvalidHostnames admin --quiet --eval "$js"
+else
+  pass=$(cat)
+  if [ -z "$pass" ]; then
+    echo "MongoDB password was not provided on stdin" >&2
+    exit 1
+  fi
+  exec "$cmd" --username root --password "$pass" \
+    --authenticationDatabase admin admin --quiet --eval "$js"
+fi
+'
+  if [[ "$MONGO_AUTH_MODE" == "env" ]]; then
+    kubectl exec -n hubble-system "$pod" -c mongo -- sh -c "$wrapper" sh "$MONGO_CMD" "$js" env
+  else
+    printf '%s' "$DB_PASSWORD" | kubectl exec -i -n hubble-system "$pod" -c mongo -- sh -c "$wrapper" sh "$MONGO_CMD" "$js" password
+  fi
+}
+
 function mongo-status() {
   [[ "$IS_ENTERPRISE_CLUSTER" != true ]] && return
-  
+
   techo "Collecting MongoDB status"
   mkdir -p "${TMPDIR}/mongo"
 
   # Find all running mongo pods
   MONGO_PODS=$(kubectl get pods -n hubble-system --field-selector=status.phase=Running -o custom-columns="NAME:.metadata.name" --no-headers | grep mongo)
-  
+
   if [[ -z "$MONGO_PODS" ]]; then
     echo "No running MongoDB pods found in hubble-system namespace" > "${TMPDIR}/mongo/status.txt"
     return
@@ -1457,22 +1495,22 @@ function mongo-status() {
   # Check if TLS is enabled (VerteX EC cluster)
   if kubectl exec -n hubble-system "$FIRST_POD" -c mongo -- test -f /var/mongodb/tls/ca.crt 2>/dev/null; then
     techo "Detected VerteX EC cluster (TLS enabled)"
-    MONGO_AUTH='-u $MONGODB_INITDB_ROOT_USERNAME -p $MONGODB_INITDB_ROOT_PASSWORD --host $HOSTNAME --tls --tlsCAFile /var/mongodb/tls/ca.crt --tlsCertificateKeyFile /var/mongodb/tls/tls-combined.pem --tlsAllowInvalidHostnames'
+    MONGO_AUTH_MODE=env
   else
     techo "Detected standard EC cluster"
+    MONGO_AUTH_MODE=password
     DB_PASSWORD=$(kubectl get secret spectromongosecret -o jsonpath="{.data.mongoRootPassword}" -n hubble-system 2>/dev/null | base64 -d 2>/dev/null)
     if [[ -z "$DB_PASSWORD" ]]; then
       echo "Failed to retrieve MongoDB password" > "${TMPDIR}/mongo/status.txt"
       return
     fi
-    MONGO_AUTH="-u root -p $DB_PASSWORD --authenticationDatabase admin"
   fi
 
   # Find a pod that's part of the replica set
   MONGO_POD=""
   for POD in $MONGO_PODS; do
     techo "Trying MongoDB pod: $POD"
-    if kubectl exec -n hubble-system "$POD" -c mongo -- bash -c "$MONGO_CMD $MONGO_AUTH admin --quiet --eval 'rs.status()'" >/dev/null 2>&1; then
+    if mongo-eval "$POD" 'rs.status()' >/dev/null 2>&1; then
       MONGO_POD="$POD"
       techo "Using MongoDB pod: $MONGO_POD (replica set member)"
       break
@@ -1486,13 +1524,13 @@ function mongo-status() {
   fi
 
   techo "Collecting MongoDB replica set status"
-  kubectl exec -n hubble-system "$MONGO_POD" -c mongo -- bash -c "$MONGO_CMD $MONGO_AUTH admin --quiet --eval 'JSON.stringify(rs.status(), null, 2)'" > "${TMPDIR}/mongo/rs-status.json" 2>&1
+  mongo-eval "$MONGO_POD" 'JSON.stringify(rs.status(), null, 2)' > "${TMPDIR}/mongo/rs-status.json" 2>&1
 
   techo "Collecting MongoDB replica set configuration"
-  kubectl exec -n hubble-system "$MONGO_POD" -c mongo -- bash -c "$MONGO_CMD $MONGO_AUTH admin --quiet --eval 'JSON.stringify(rs.conf(), null, 2)'" > "${TMPDIR}/mongo/rs-conf.json" 2>&1
+  mongo-eval "$MONGO_POD" 'JSON.stringify(rs.conf(), null, 2)' > "${TMPDIR}/mongo/rs-conf.json" 2>&1
 
   techo "Collecting MongoDB replication info"
-  kubectl exec -n hubble-system "$MONGO_POD" -c mongo -- bash -c "$MONGO_CMD $MONGO_AUTH admin --quiet --eval 'rs.printReplicationInfo()'" > "${TMPDIR}/mongo/replication-info.txt" 2>&1
+  mongo-eval "$MONGO_POD" 'rs.printReplicationInfo()' > "${TMPDIR}/mongo/replication-info.txt" 2>&1
 
   techo "Collecting MongoDB per-pod disk usage (df)"
   : > "${TMPDIR}/mongo/disk-usage.txt"
@@ -1506,15 +1544,15 @@ function mongo-status() {
   done < <(printf '%s\n' "$MONGO_PODS")
 
   techo "Collecting MongoDB database + collection sizes"
-  kubectl exec -n hubble-system "$MONGO_POD" -c mongo -- bash -c "$MONGO_CMD $MONGO_AUTH admin --quiet --eval '
+  mongo-eval "$MONGO_POD" '
     db.adminCommand({listDatabases:1}).databases.forEach(function(d){
       var s = db.getSiblingDB(d.name).stats(1024*1024);
-      print(\"DB \"+d.name+\" storageSize(MB)=\"+s.storageSize+\" dataSize(MB)=\"+s.dataSize);
+      print("DB "+d.name+" storageSize(MB)="+s.storageSize+" dataSize(MB)="+s.dataSize);
       db.getSiblingDB(d.name).getCollectionNames().forEach(function(c){
         var cs = db.getSiblingDB(d.name).getCollection(c).stats(1024*1024);
-        print(\"  \"+d.name+\".\"+c+\" storageSize(MB)=\"+cs.storageSize+\" size(MB)=\"+cs.size+\" count=\"+cs.count);
+        print("  "+d.name+"."+c+" storageSize(MB)="+cs.storageSize+" size(MB)="+cs.size+" count="+cs.count);
       });
-    });'" > "${TMPDIR}/mongo/db-collection-sizes.txt" 2>&1
+    });' > "${TMPDIR}/mongo/db-collection-sizes.txt" 2>&1
 }
 
 function k8s-resources() {
